@@ -28,7 +28,17 @@
   "owner_approval_paths": [
     ".github/workflows/",
     ".github/governance/",
+    ".github/scripts/",
+    "2fa_bot.py",
+    "Dockerfile",
+    "docker-compose.yml",
     "container_overrides/",
-    "scripts/"
+    "scripts/prepare_gateway_ssh_key.sh",
+    "scripts/restart_ib_gateway_daily.sh",
+    "scripts/recover_ib_gateway_ready.sh",
+    "scripts/install_2fa_bot_watcher.sh",
+    "scripts/install_gateway_health_watcher.sh",
+    "scripts/ensure_2fa_bot_running.sh",
+    "scripts/ibkr_gateway_units.sh"
   ]
 }
