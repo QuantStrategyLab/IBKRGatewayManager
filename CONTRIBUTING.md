@@ -20,8 +20,4 @@ Documentation follows the [QuantStrategyLab documentation style guide](https://g
 
 ## Local Verification
 
-Run the main verification command before opening a pull request:
-
-```bash
-bash tests/test_install_2fa_bot_watcher.sh && bash tests/test_workflow_shared_config.sh && bash tests/test_docker_compose_ports.sh
-```
+Run the [local checks](AGENTS.md#local-checks) before opening a pull request.
