@@ -3,16 +3,17 @@ name: Deploy and Keep Active
 on:
   # CI validates every push. Runtime maintenance never installs unreviewed
   # source; binary/container changes require an explicit, selected rollout.
-  # Runs inside the US 23x5 daily pause window (20:00-21:00 ET) across EST/EDT,
-  # plus a Saturday window for weekend_only targets.
-  schedule:
-    - cron: '15 0 * * 2-6'
-    - cron: '15 1 * * 2-6'
-    - cron: '15 14 * * 6'
+  # GitHub starts cron runs hours late and always missed the 20:00-20:55 ET
+  # window. An outside timer starts the run with as_schedule instead.
   workflow_dispatch:
     inputs:
+      as_schedule:
+        description: timer run; keepalive for all enabled targets inside their maintenance window
+        required: false
+        default: false
+        type: boolean
       target:
-        description: gateway target name from IB_GATEWAY_TARGETS_JSON, or all
+        description: all, or target-N with the position from the job log; a name also works but appears in the public log
         required: false
         default: all
         type: string
@@ -75,7 +76,7 @@ jobs:
       PAPER_TARGETS_JSON: ${{ secrets.IB_GATEWAY_PAPER_TARGETS_JSON }}
       SELECTED_TARGET: ${{ github.event.inputs.target }}
       SELECTED_DEPLOY_MODE: ${{ github.event.inputs.deploy_mode }}
-      EVENT_SCHEDULE_CRON: ${{ github.event.schedule }}
+      AS_SCHEDULE: ${{ inputs.as_schedule }}
     steps:
       - id: targets
         name: Select gateway targets
@@ -128,7 +129,7 @@ jobs:
                   parsed = []
                   for name, config in loaded_blob.items():
                       if not isinstance(config, dict):
-                          raise SystemExit(f"Target {name} must be an object")
+                          raise SystemExit("Each gateway target must be an object")
                       item = dict(config)
                       item.setdefault("name", name)
                       parsed.append(item)
@@ -157,19 +158,22 @@ jobs:
               if not name:
                   raise SystemExit("Each gateway target requires a name")
               if name in seen:
-                  raise SystemExit(f"Duplicate gateway target: {name}")
+                  raise SystemExit("Duplicate gateway target name")
               if not isinstance(target.get("maintenance_enabled", True), bool):
-                  raise SystemExit(f"Target {name} maintenance_enabled must be a boolean")
+                  raise SystemExit("maintenance_enabled must be a boolean")
               window_name = target.get("maintenance_window", "us_23x5_daily_pause")
               if not isinstance(window_name, str) or window_name not in VALID_WINDOWS:
                   raise SystemExit(
-                      f"Target {name} maintenance_window must be one of {sorted(VALID_WINDOWS)}"
+                      f"maintenance_window must be one of {sorted(VALID_WINDOWS)}"
                   )
               seen.add(name)
               normalized.append(target)
 
           selected_name = os.environ.get("SELECTED_TARGET", "") or "all"
           selected_deploy_mode = os.environ.get("SELECTED_DEPLOY_MODE", "") or "keepalive"
+          as_schedule = os.environ.get("AS_SCHEDULE") == "true"
+          if as_schedule and (selected_name != "all" or selected_deploy_mode != "keepalive"):
+              raise SystemExit("A timer run accepts only target=all and deploy_mode=keepalive.")
           if selected_deploy_mode in {"full", "restore-env"} and selected_name == "all":
               raise SystemExit(
                   "A full or restore-env gateway operation requires one explicit target; "
@@ -181,33 +185,28 @@ jobs:
           window_skipped = []
           indexed_normalized = list(enumerate(normalized))
           if selected_name == "all":
-              if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+              if as_schedule:
                   enabled_targets = [(idx, target) for idx, target in indexed_normalized if target.get("maintenance_enabled", True)]
-                  skipped = [target for target in normalized if not target.get("maintenance_enabled", True)]
-                  enforce_window = bool(
-                      os.environ.get("EVENT_SCHEDULE_CRON", "").strip()
-                      or os.environ.get("SCHEDULE_NOW_UTC", "").strip()
-                  )
-                  if enforce_window:
-                      now_et = resolve_now_utc().astimezone(ET)
-                      selected_with_index = []
-                      for idx, target in enabled_targets:
-                          w_name = target.get("maintenance_window", "us_23x5_daily_pause")
-                          if window_allows_now(w_name, now_et):
-                              selected_with_index.append((idx, target))
-                          else:
-                              window_skipped.append((target["name"], w_name, now_et.strftime("%Y-%m-%d %H:%M %Z")))
-                  else:
-                      selected_with_index = enabled_targets
+                  skipped = [idx for idx, target in indexed_normalized if not target.get("maintenance_enabled", True)]
+                  now_et = resolve_now_utc().astimezone(ET)
+                  selected_with_index = []
+                  for idx, target in enabled_targets:
+                      w_name = target.get("maintenance_window", "us_23x5_daily_pause")
+                      if window_allows_now(w_name, now_et):
+                          selected_with_index.append((idx, target))
+                      else:
+                          window_skipped.append((idx, w_name, now_et.strftime("%Y-%m-%d %H:%M %Z")))
               else:
                   selected_with_index = indexed_normalized
           else:
-              selected_with_index = [(idx, target) for idx, target in indexed_normalized if target["name"] == selected_name]
-              if not selected_with_index:
-                  known = ", ".join(target["name"] for target in normalized)
-                  raise SystemExit(f"Unknown gateway target {selected_name!r}. Known targets: {known}")
+              selected_with_index = [
+                  (idx, target)
+                  for idx, target in indexed_normalized
+                  if selected_name in {target["name"], f"target-{idx}"}
+              ]
+              if len(selected_with_index) != 1:
+                  raise SystemExit(f"Unknown or ambiguous gateway target; use target-0 to target-{len(normalized) - 1}.")
 
-          selected = [target for _, target in selected_with_index]
           matrix_entries = [
               {
                   "target_index": idx,
@@ -220,18 +219,20 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write("matrix=" + json.dumps({"include": matrix_entries}, separators=(",", ":")) + "\n")
               output.write("has_targets=" + str(bool(matrix_entries)).lower() + "\n")
-          selected_names = ", ".join(target["name"] for target in selected) or "none"
+          # Name targets by position: names are private configuration.
+          selected_names = ", ".join(f"target-{idx}" for idx, _ in selected_with_index) or "none"
           print("Selected targets: " + selected_names)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("### Gateway maintenance selection\n\n")
               summary.write(f"Selected: {selected_names}\n\n")
-              for target in skipped:
-                  name = target["name"]
+              for idx in skipped:
+                  name = f"target-{idx}"
                   print(f"Skipped scheduled maintenance: {name} (maintenance_enabled=false)")
                   summary.write(
                       f"- Skipped {name}: maintenance_enabled=false; runtime state not verified.\n"
                   )
-              for name, w_name, et_label in window_skipped:
+              for idx, w_name, et_label in window_skipped:
+                  name = f"target-{idx}"
                   print(f"Skipped {name}: outside {w_name} window ({et_label}); runtime state untouched.")
                   summary.write(
                       f"- Skipped {name}: outside {w_name} window; runtime state untouched.\n"
@@ -258,8 +259,8 @@ jobs:
       contents: read
       id-token: write
     env:
-      DEPLOY_EVENT_NAME: ${{ github.event_name }}
-      EVENT_SCHEDULE_CRON: ${{ github.event.schedule }}
+      TARGET_INDEX: ${{ matrix.target_index }}
+      DEPLOY_EVENT_NAME: ${{ inputs.as_schedule && 'schedule' || github.event_name }}
       WORKFLOW_DISPATCH_MODE: ${{ github.event.inputs.deploy_mode }}
       WORKFLOW_DISPATCH_TARGET: ${{ github.event.inputs.target }}
       WORKFLOW_DISPATCH_ALLOW_VM_RESET: ${{ github.event.inputs.allow_vm_reset }}
@@ -273,7 +274,6 @@ jobs:
         env:
           TARGETS_JSON: ${{ secrets.IB_GATEWAY_TARGETS_JSON }}
           PAPER_TARGETS_JSON: ${{ secrets.IB_GATEWAY_PAPER_TARGETS_JSON }}
-          TARGET_INDEX: ${{ matrix.target_index }}
           TARGET_DIGEST: ${{ matrix.target_digest }}
         run: |
           set -euo pipefail
@@ -296,7 +296,7 @@ jobs:
                   parsed = []
                   for name, config in loaded_blob.items():
                       if not isinstance(config, dict):
-                          raise SystemExit(f"Target {name} must be an object")
+                          raise SystemExit("Each gateway target must be an object")
                       item = dict(config)
                       item.setdefault("name", name)
                       parsed.append(item)
@@ -380,6 +380,7 @@ jobs:
           )
 
           sensitive_keys = (
+              "TARGET_NAME",
               "GCP_PROJECT_ID",
               "GCP_SECRET_PROJECT_ID",
               "GCP_WORKLOAD_IDENTITY_PROVIDER",
@@ -913,7 +914,7 @@ jobs:
           MAINTENANCE_DEADLINE_EPOCH=""
           DEADLINE_FILE="${RUNNER_TEMP:-/tmp}/ibkr_maintenance_deadline_epoch.$$"
           rm -f "${DEADLINE_FILE}"
-          if [ "${DEPLOY_EVENT_NAME}" = "schedule" ] && { [ -n "${EVENT_SCHEDULE_CRON:-}" ] || [ -n "${SCHEDULE_NOW_UTC:-}" ]; }; then
+          if [ "${DEPLOY_EVENT_NAME}" = "schedule" ]; then
             rc=0
             DEADLINE_FILE="${DEADLINE_FILE}" python3 - <<'PY' || rc=$?
           from datetime import datetime, time, timedelta, timezone
@@ -966,7 +967,7 @@ jobs:
           if w_name not in VALID_WINDOWS:
               raise SystemExit(f"Unsupported maintenance_window: {w_name}")
           if not window_allows_now(w_name, now_et):
-              target_name = os.environ.get("TARGET_NAME", "unknown")
+              target_name = "target-" + os.environ.get("TARGET_INDEX", "unknown")
               et_label = now_et.strftime("%Y-%m-%d %H:%M %Z")
               print(f"Skipped {target_name}: {w_name} window expired before remote maintenance ({et_label}); runtime state untouched.")
               summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()

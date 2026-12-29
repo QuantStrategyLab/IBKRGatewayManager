@@ -37,8 +37,7 @@ def select(
     mode: str = "keepalive",
     event: str = "schedule",
     selected_target: str = "all",
-    schedule_cron: str = "",
-    schedule_now_utc: str = "",
+    schedule_now_utc: str = "2026-12-08T01:15:00Z",
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str], str]:
     with tempfile.TemporaryDirectory() as temp_dir:
         output = Path(temp_dir) / "output"
@@ -47,8 +46,7 @@ def select(
             "TARGETS_JSON": targets_json,
             "SELECTED_TARGET": selected_target,
             "SELECTED_DEPLOY_MODE": mode,
-            "GITHUB_EVENT_NAME": event,
-            "EVENT_SCHEDULE_CRON": schedule_cron,
+            "AS_SCHEDULE": "true" if event == "schedule" else "false",
             "SCHEDULE_NOW_UTC": schedule_now_utc,
             "GITHUB_OUTPUT": str(output),
             "GITHUB_STEP_SUMMARY": str(summary),
@@ -74,7 +72,8 @@ configured, outputs, summary = select('{"gateway-a": {}}')
 assert configured.returncode == 0, configured.stderr
 assert [item["target_index"] for item in json.loads(outputs["matrix"])["include"]] == [0]
 assert outputs["has_targets"] == "true"
-assert "Selected: gateway-a" in summary
+assert "Selected: target-0" in summary
+assert "gateway-a" not in summary + configured.stdout
 
 list_secret = '[{"name":"gateway-a","gcp_project_id":"mock-project"}]'
 list_configured, list_outputs, _ = select(list_secret, event="workflow_dispatch")
@@ -87,7 +86,7 @@ scheduled, outputs, summary = select(targets)
 assert scheduled.returncode == 0, scheduled.stderr
 assert [item["target_index"] for item in json.loads(outputs["matrix"])["include"]] == [0]
 assert outputs["has_targets"] == "true"
-assert "Skipped parked: maintenance_enabled=false; runtime state not verified." in summary
+assert "Skipped target-1: maintenance_enabled=false; runtime state not verified." in summary
 
 all_parked, outputs, summary = select('{"parked": {"maintenance_enabled": false}}')
 assert all_parked.returncode == 0, all_parked.stderr
@@ -98,7 +97,7 @@ assert "Selected: none" in summary
 manual, outputs, summary = select(targets, event="workflow_dispatch", selected_target="parked")
 assert manual.returncode == 0, manual.stderr
 assert [item["target_index"] for item in json.loads(outputs["matrix"])["include"]] == [1]
-assert "Skipped parked" not in summary
+assert "Skipped" not in summary
 
 manual_all, outputs, _ = select(targets, event="workflow_dispatch")
 assert manual_all.returncode == 0, manual_all.stderr
@@ -114,27 +113,27 @@ assert "one explicit target" in restore_all.stderr
 
 # Winter EST: 00:15 UTC = 19:15 EST (outside 20:00-20:55 ET pause -> skipped); 01:15 UTC = 20:15 EST (selected)
 win_targets = '{"us-gw": {}, "fut-gw": {"maintenance_window": "weekend_only"}}'
-est_early, outputs, summary = select(win_targets, schedule_cron="15 0 * * 2-6", schedule_now_utc="2026-12-08T00:15:00Z")
+est_early, outputs, summary = select(win_targets, schedule_now_utc="2026-12-08T00:15:00Z")
 assert est_early.returncode == 0, est_early.stderr
 assert json.loads(outputs["matrix"])["include"] == []
 assert outputs["has_targets"] == "false"
-assert "Skipped us-gw: outside us_23x5_daily_pause window; runtime state untouched." in summary
+assert "Skipped target-0: outside us_23x5_daily_pause window; runtime state untouched." in summary
 
-est_pause, outputs, _ = select(win_targets, schedule_cron="15 1 * * 2-6", schedule_now_utc="2026-12-08T01:15:00Z")
+est_pause, outputs, _ = select(win_targets, schedule_now_utc="2026-12-08T01:15:00Z")
 assert est_pause.returncode == 0, est_pause.stderr
 assert [t["target_index"] for t in json.loads(outputs["matrix"])["include"]] == [0]
 
 # Summer EDT: 00:15 UTC = 20:15 EDT (selected); 01:15 UTC = 21:15 EDT (outside pause -> skipped)
-edt_pause, outputs, _ = select(win_targets, schedule_cron="15 0 * * 2-6", schedule_now_utc="2026-07-08T00:15:00Z")
+edt_pause, outputs, _ = select(win_targets, schedule_now_utc="2026-07-08T00:15:00Z")
 assert edt_pause.returncode == 0, edt_pause.stderr
 assert [t["target_index"] for t in json.loads(outputs["matrix"])["include"]] == [0]
 
-edt_late, outputs, _ = select(win_targets, schedule_cron="15 1 * * 2-6", schedule_now_utc="2026-07-08T01:15:00Z")
+edt_late, outputs, _ = select(win_targets, schedule_now_utc="2026-07-08T01:15:00Z")
 assert edt_late.returncode == 0, edt_late.stderr
 assert json.loads(outputs["matrix"])["include"] == []
 
 # Saturday 14:15 UTC = 09:15 EST -> weekend_only selected, us_23x5_daily_pause skipped
-sat_maint, outputs, _ = select(win_targets, schedule_cron="15 14 * * 6", schedule_now_utc="2026-12-12T14:15:00Z")
+sat_maint, outputs, _ = select(win_targets, schedule_now_utc="2026-12-12T14:15:00Z")
 assert sat_maint.returncode == 0, sat_maint.stderr
 assert [t["target_index"] for t in json.loads(outputs["matrix"])["include"]] == [1]
 
@@ -182,7 +181,8 @@ grep -Fq 'sync_github_secrets_to_secret_manager:' "$workflow_file"
 grep -Fq 'deploy_mode:' "$workflow_file"
 grep -Fq 'workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}' "$workflow_file"
 grep -Fq 'service_account: ${{ env.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}' "$workflow_file"
-grep -Fq "DEPLOY_EVENT_NAME: \${{ github.event_name }}" "$workflow_file"
+grep -Fq "DEPLOY_EVENT_NAME: \${{ inputs.as_schedule && 'schedule' || github.event_name }}" "$workflow_file"
+! grep -Eq '^  schedule:' "$workflow_file"
 grep -Fq "WORKFLOW_DISPATCH_MODE: \${{ github.event.inputs.deploy_mode }}" "$workflow_file"
 grep -Fq "WORKFLOW_DISPATCH_ALLOW_VM_RESET: \${{ github.event.inputs.allow_vm_reset }}" "$workflow_file"
 grep -Fq "WORKFLOW_DISPATCH_REBUILD_WITHOUT_CACHE: \${{ github.event.inputs.rebuild_without_cache }}" "$workflow_file"
@@ -571,9 +571,9 @@ guard_script = "\n".join(guard_lines) + "\necho CONTINUED_PAST_GUARD\n"
 def run_guard(**extra_env: str) -> subprocess.CompletedProcess[str]:
     env = os.environ | {
         "TARGET_NAME": "us-gw",
+        "TARGET_INDEX": "0",
         "MAINTENANCE_WINDOW": "us_23x5_daily_pause",
         "DEPLOY_EVENT_NAME": "schedule",
-        "EVENT_SCHEDULE_CRON": "15 1 * * 2-6",
         "SCHEDULE_NOW_UTC": "2026-12-08T01:20:00Z",
     } | extra_env
     return subprocess.run(["bash", "-c", guard_script], env=env, capture_output=True, text=True)
@@ -598,9 +598,9 @@ deadline_res = subprocess.run(
     ["bash", "-c", deadline_script],
     env=os.environ | {
         "TARGET_NAME": "us-gw",
+        "TARGET_INDEX": "0",
         "MAINTENANCE_WINDOW": "us_23x5_daily_pause",
         "DEPLOY_EVENT_NAME": "schedule",
-        "EVENT_SCHEDULE_CRON": "15 1 * * 2-6",
         "SCHEDULE_NOW_UTC": "2026-12-08T01:45:00Z",
     },
     capture_output=True,
