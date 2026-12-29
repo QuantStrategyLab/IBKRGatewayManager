@@ -397,7 +397,6 @@ for sensitive in (
 PY
 
 for resolver_workflow in "$repo_dir/.github/workflows/diagnose.yml" \
-  "$repo_dir/.github/workflows/capture-screen.yml" \
   "$repo_dir/.github/workflows/remote-maintenance.yml"
 do
   grep -Fq 'const raw = ${{ toJSON(secrets.IB_GATEWAY_TARGETS_JSON) }};' "$resolver_workflow"
@@ -419,7 +418,6 @@ do
 done
 
 grep -Fq 'name: Diagnose gateway target' "$repo_dir/.github/workflows/diagnose.yml"
-grep -Fq 'name: Capture gateway screen' "$repo_dir/.github/workflows/capture-screen.yml"
 grep -Fq 'name: Maintain gateway target' "$repo_dir/.github/workflows/remote-maintenance.yml"
 
 python3 - "$workflow_file" <<'PY'

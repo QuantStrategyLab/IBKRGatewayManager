@@ -10,15 +10,14 @@ decides which strategy trades and never submits an order.
 
 ## Stack
 
-Bash, Docker Compose, a Python 2FA bot and a Node log filter. Tests are shell
-scripts; there is no Python or Node package build.
+Bash, Docker Compose and a Python 2FA bot. Tests use Bash and Python.
+There is no Python or Node package build.
 
 ## Layout
 
 - `2fa_bot.py` — 2FA watcher.
 - `scripts/` — install, readiness and recovery helpers.
 - `container_overrides/` — IBC and container configuration overrides.
-- `prompts/` — operator prompt templates.
 - `tests/` — shell and Python tests, including workflow contract checks.
 - `docker-compose.yml`, `Dockerfile` — Gateway container definition.
 
