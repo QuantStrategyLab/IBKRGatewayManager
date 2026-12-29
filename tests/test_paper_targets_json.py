@@ -48,8 +48,7 @@ class IsolatedPaperTargetsJsonTests(unittest.TestCase):
                 "PAPER_TARGETS_JSON": paper_targets_json,
                 "SELECTED_TARGET": selected_target,
                 "SELECTED_DEPLOY_MODE": deploy_mode,
-                "GITHUB_EVENT_NAME": event_name,
-                "EVENT_SCHEDULE_CRON": "",
+                "AS_SCHEDULE": "true" if event_name == "schedule" else "false",
                 "SCHEDULE_NOW_UTC": "",
                 "GITHUB_OUTPUT": str(out),
                 "GITHUB_STEP_SUMMARY": str(summary),
@@ -105,6 +104,26 @@ class IsolatedPaperTargetsJsonTests(unittest.TestCase):
         self.assertEqual(resolved_env["GCP_PROJECT_ID"], "mock-paper")
         self.assertEqual(resolved_env["GCE_USER"], "ibkrpaper")
 
+    def test_selects_by_position_without_naming_targets(self) -> None:
+        targets = '{"gw-a":{"mode":"live"},"gw-b":{"mode":"live"}}'
+        res, outputs = self._run_select(targets, selected_target="target-1")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([t["target_index"] for t in json.loads(outputs["matrix"])["include"]], [1])
+        self.assertNotIn("gw-", res.stdout)
+        res, _ = self._run_select(targets, selected_target="nope")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertNotIn("gw-", res.stderr)
+
+    def test_timer_run_accepts_only_the_default_inputs(self) -> None:
+        targets = '{"gw-a":{"mode":"live","maintenance_window":"always"}}'
+        res, outputs = self._run_select(targets, event_name="schedule")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(outputs["has_targets"], "true")
+        for extra in ({"selected_target": "target-0"}, {"selected_target": "target-0", "deploy_mode": "full"}):
+            res, outputs = self._run_select(targets, event_name="schedule", **extra)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(outputs, {})
+
     def test_rejects_non_paper_mode_in_paper_secret(self) -> None:
         live_json = '{"live-gw":{"mode":"live"}}'
         bad_paper = '{"oops":{"mode":"live"}}'
@@ -124,7 +143,7 @@ class IsolatedPaperTargetsJsonTests(unittest.TestCase):
         dup_paper = '{"gw-a":{"mode":"paper"}}'
         res, _ = self._run_select(live_json, dup_paper)
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("Duplicate gateway target: gw-a", res.stderr)
+        self.assertIn("Duplicate gateway target name", res.stderr)
 
     def test_resolve_rejects_non_paper_mode_independently(self) -> None:
         live_json = '{"live-gw":{"mode":"live"}}'

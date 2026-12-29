@@ -18,7 +18,7 @@ share. A deterministic gate selects off, shadow (records only), paper (broker
 practice account) or live for each part. AI review is advisory.
 
 Cloud schedulers run trading jobs. The web console and Telegram report system
-state. The GitHub Actions schedules here maintain the Gateway.
+state. An outside timer starts the daily Gateway maintenance here.
 
 ## What this is not
 
@@ -77,11 +77,16 @@ exact approved 40-character lowercase commit SHA. A full run replaces the
 deployment directory, writes a mode-0600 `.env`, rebuilds and starts the service,
 checks readiness and installs the 2FA, health check and daily restart timers.
 
-Scheduled runs use `keepalive` with the deployed source and environment. Recovery
-can rebuild a missing image or recreate a container. Scheduled maintenance
-can also reset the VM after a connection failure. Setting
-`maintenance_enabled` to `false` skips scheduled maintenance for that target.
-It leaves the VM timers and manual operations active.
+Timer runs set `as_schedule=true`. They use `keepalive` with the deployed source
+and environment, only between 20:00 and 20:55 New York time (on the weekend for
+`weekend_only` targets). Start them at 00:15 and 01:15 UTC to cover both clock
+changes. GitHub's own schedule is not used because it starts hours late. Recovery
+can rebuild a missing image or recreate a container. A timer run can also reset
+the VM after a connection failure. Setting `maintenance_enabled` to `false` skips
+timer runs for that target. It leaves the VM timers and manual operations active.
+
+Logs name a target only by its position, such as `target-0`. This also works as the
+`target` input. A name typed there appears in the public log.
 
 Use `restore-env` with the same target and source checks to restore a missing
 `.env` against a matching running container. It refuses to overwrite a file.
