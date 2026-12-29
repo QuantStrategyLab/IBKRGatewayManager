@@ -31,7 +31,6 @@
     ".github/scripts/",
     "2fa_bot.py",
     "Dockerfile",
-    "docker-compose.yml",
-    "scripts/prepare_gateway_ssh_key.sh"
+    "docker-compose.yml"
   ]
 }
